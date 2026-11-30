@@ -3,48 +3,6 @@
 kolang is a small language with variable syntax.
 The following 5 functions show how to write it.
 
-### Integer arithmetic (greatest common divisor)
-
-```pylike
-def gcd(a, b):
-    for _ in range(1000):
-        if b == 0:
-            break
-        t = mod(a, b)
-        a = b
-        b = t
-    return a
-```
-
-### String processing (count vowels)
-
-```pylike
-def count_vowels(s):
-    vowels = "aeiou"
-    c = 0
-    i = 0
-    for _ in range(len(s)):
-        j = 0
-        for _ in range(len(vowels)):
-            if s[i] == vowels[j]:
-                c += 1
-            j += 1
-        i += 1
-    return c
-```
-
-### List processing (build a reversed list)
-
-```pylike
-def reverse(xs):
-    r = []
-    i = len(xs)
-    for _ in range(len(xs)):
-        i -= 1
-        r.append(xs[i])
-    return r
-```
-
 ### Loops and conditions (FizzBuzz)
 
 ```pylike
@@ -64,10 +22,75 @@ def fizzbuzz(n):
                     print(i)
 ```
 
-### Decimal arithmetic (area of a circle)
+### String parsing (evaluate an expression like "1+1")
 
 ```pylike
-def circle_area(r):
-    pi = 3.14159
-    return round(mul(pi, mul(r, r)), 2)
+def calc(s):
+    total = 0
+    num = 0
+    sign = 1
+    i = 0
+    for _ in range(len(s)):
+        ch = s[i]
+        if ch == "+":
+            total = add(total, mul(sign, num))
+            num = 0
+            sign = 1
+        else:
+            if ch == "-":
+                total = add(total, mul(sign, num))
+                num = 0
+                sign = -1
+            else:
+                num = add(mul(num, 10), int(ch))
+        i += 1
+    return add(total, mul(sign, num))
 ```
+
+### List processing (build a reversed list)
+
+```pylike
+def reverse(xs):
+    r = []
+    i = len(xs)
+    for _ in range(len(xs)):
+        i -= 1
+        r.append(xs[i])
+    return r
+```
+
+### Booleans (True / False, prime check)
+
+```pylike
+def is_prime(n):
+    if n < 2:
+        return False
+    limit = int(pow(n, 0.5))
+    i = 2
+    for _ in range(sub(limit, 1)):
+        if mod(n, i) == 0:
+            return False
+        i += 1
+    return True
+
+```
+
+### Character codes (Caesar cipher)
+
+```pylike
+def caesar(s, k):
+    r = ""
+    i = 0
+    for _ in range(len(s)):
+        o = ord(s[i])
+        if o >= 97:
+            if o <= 122:
+                o = add(97, mod(add(sub(o, 97), k), 26))
+        if o >= 65:
+            if o <= 90:
+                o = add(65, mod(add(sub(o, 65), k), 26))
+        r = add(r, chr(o))
+        i += 1
+    return r
+```
+

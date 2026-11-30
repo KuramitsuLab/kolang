@@ -111,7 +111,7 @@ class TestModelEval(unittest.TestCase):
         from kolang.kolangeval import build_context
         from kolang.syntax import load_syntax
         ctx = build_context(load_syntax("jalike"), "5shots")
-        for name in ("gcd", "count_vowels", "reverse", "fizzbuzz", "circle_area"):
+        for name in ("fizzbuzz", "calc", "reverse", "is_prime", "caesar"):
             self.assertIn(name, ctx)
         self.assertNotIn("```pylike", ctx)
 
