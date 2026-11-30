@@ -166,6 +166,7 @@ interp = run("x = add(1, 2)\n>>> x\n3\n")              # 実行。interp.globals
 | `ainu` | アイヌ語ふう（カタカナ）。草稿で、語彙は話者の確認が要る |
 | `okinawa` | 沖縄語ふう。草稿で、語彙は話者の確認が要る |
 | `enlike` | 英語版。インデント。`set x to 1`、`if x is less than 3:`、`repeat 3 times:` |
+| `delike` | ドイツ語版。インデント。`setze x auf 1`、`wenn x kleiner als 3 ist:`、`wiederhole 3 mal:`。語彙は話者の確認が要る |
 | `latin` | ラテン語版。インデント、ASCII のみ。`pone 1 in x`、`si x est minor quam 3:`。語彙は話者の確認が要る |
 | `mathlike` | 数学記号版。キーワードも標準関数名も記号だけ。`x ← 1`、`⊢ x < 3 ⇒`、`≝ f(a, b) ⇒` |
 | `godel` | ゲーデル版。pylike のトークンを素数のゲーデル数で書く。`§2`（`=`）、`§13`（`if`） |

@@ -1,0 +1,14 @@
+```delike
+hinweis: 互除法で最大公約数を求める（while がないので、十分大きい回数の for と break で書く）
+definiere gcd(a, b):
+    wiederhole addiere(a, b) mal:
+        wenn b gleich 0 ist:
+            abbrechen
+        setze t auf modulo(a, b)
+        setze a auf b
+        setze b auf t
+    gib a zurück
+zeige(gcd(48, 18))
+zeige(gcd(17, 5))
+zeige(gcd(0, 7))
+```
