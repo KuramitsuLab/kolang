@@ -17,6 +17,7 @@ __pycache__/
 # kolang eval --model の出力
 kolangeval_*.jsonl
 /results/
+/results_old/
 
 # API キーなどの秘密情報
 .env
