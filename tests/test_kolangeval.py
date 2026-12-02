@@ -150,7 +150,7 @@ class TestModelEval(unittest.TestCase):
         self.assertEqual([r["task_id"] for r in recs], [p["task_id"] for p in ps])
         for r, p in zip(recs, ps):
             json.dumps(r, ensure_ascii=False)
-            self.assertEqual(list(r), ["task_id", "model", "syntax", "context", "prompt", "output",
+            self.assertEqual(list(r), ["task_id", "model", "syntax", "context", "trial", "prompt", "output",
                                        "input_tokens", "output_tokens", "code", "doctest", "error_message"])
             self.assertEqual((r["model"], r["syntax"], r["prompt"]), ("fake", "jalike", p["prompt"]))
             self.assertTrue(r["output"].startswith("説明"))
@@ -242,3 +242,49 @@ class TestModelEval(unittest.TestCase):
                     except ValueError:
                         pass
             self.assertEqual(ids, ["HumanEval/0", "HumanEval/1", "HumanEval/2"])
+
+    def test_trials_append_to_n1_file(self):
+        """n=1 の古い行（trial なし）に、--trials 3 で 2 回分を足す。評価済みは飛ばす。"""
+        import contextlib, io, json, os, tempfile
+        from unittest import mock
+        from kolang import kolangeval
+        from kolang.kolangeval import Generation, reference_solver
+        calls = []
+
+        def fake_make(model, context, **kw):
+            def gen(p, s):
+                calls.append(p["task_id"])
+                return Generation("```jalike\n" + reference_solver(p, s) + "```\n", 1, 1)
+            return gen
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(kolangeval, "make_claude_generator", fake_make):
+            out = os.path.join(d, "r.jsonl")
+            base = ["eval", "jalike", "--model", "claude-fake", "-t", "0", "1", "-o", out]
+            with contextlib.redirect_stderr(io.StringIO()):
+                main(base)
+            with open(out, encoding="utf-8") as f:                      # 古い形式（trial なし）にする
+                rows = [json.loads(line) for line in f]
+            with open(out, "w", encoding="utf-8") as f:
+                for r in rows:
+                    del r["trial"]
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            calls.clear()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = main(base + ["--trials", "3"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 4)                              # 2 問 × 追加 2 回
+            with open(out, encoding="utf-8") as f:
+                got = [(json.loads(line)["task_id"], json.loads(line).get("trial")) for line in f]
+            self.assertEqual(got, [("HumanEval/0", None), ("HumanEval/1", None),
+                                   ("HumanEval/0", 1), ("HumanEval/1", 1),
+                                   ("HumanEval/0", 2), ("HumanEval/1", 2)])
+            self.assertIn("pass@3 = 2/2", err.getvalue())
+
+    def test_trials_hf_needs_temperature(self):
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = main(["eval", "jalike", "--model", "some/hf-model", "-t", "0", "--trials", "3", "-o", "-"])
+        self.assertEqual(rc, 1)
+        self.assertIn("--temperature", err.getvalue())

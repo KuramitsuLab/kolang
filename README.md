@@ -47,6 +47,7 @@ kolang run [-f SYNTAX]             ファイルなしで端末から起動する
 kolang cov examples/*.ko           構文（AST のノード）と標準ライブラリ関数の使用回数を数える
 kolang check SYNTAX [-t ID...] [-d N...] [-q] [--no-eval]  区切りの衝突（カスケード）の検査と、評価問題（kolangeval.jsonl）の正解を SYNTAX に変換して doctest で確かめる
 kolang eval SYNTAX --model NAME [--context FILE] [-o OUT.jsonl]  モデルにコードを生成させて採点（結果は jsonl）
+kolang table_errors results/*/*.jsonl [--csv F] [--png F] [--tex F]  eval の結果の失敗を種類ごとに数える（表・CSV・グラフ・LaTeX）
 kolang modelppl SYNTAX|all... [-m MODEL] シンタックスと LLM の親和度を測り、modelppl.csv に書く
 ```
 
@@ -59,6 +60,8 @@ kolang modelppl SYNTAX|all... [-m MODEL] シンタックスと LLM の親和度�
 - `kolang check SYNTAX` は、シンタックス（カスケードも）の検査です。(1) 区切りの衝突: 構造検査と、`snippet.SNIPPETS` の出力 → パースの往復（読み込み時の警告と同じ検査。`OK` か `NG` と原因の一覧を表示）。(2) `kolang/kolangeval.jsonl`（HumanEval から作った 164 問。`prompt` `doctest` `pylike`（正解コード）など）の `pylike` を SYNTAX に変換して読み直し、`doctest` で動作を確かめて pass@1 を出します。`-i FILE` で別の jsonl、`-t 0 1` で問題を絞り、`-d 1`（`difficulty` が 1 の問題だけ。複数可）でも絞り、`-q` で不合格だけ表示し、`--no-eval` で (1) だけ行います。`pylike` のない問題は `SKIP` とし、分母に入れません。終了コードは 0 が全合格、1 が衝突か不合格あり。
 
 - `kolang eval SYNTAX --model NAME` は、モデルに評価問題を解かせて採点します（`--model` が必須で、既定はありません。`-i` `-t` `-d` は `check` と同じ）。Python からは `kolang.kolangeval` の `evaluate(syntax, problems, solver)` で、`solver(problem, syntax) -> code` を差し替えると、変換の代わりにモデルが生成したコードを採点できます。
+- **試行の回数（`--trials N`）**: 1 問あたり N 回生成します。jsonl の各行に `trial`（0 始まり）が入ります。`trial` のない古い行（n=1 のとき）は trial 0 として読むので、互換性は保たれます。出力の jsonl があれば**追記**し、(問題, 試行) が評価済みなら飛ばします（`--resume` を含む）。つまり n=1 の結果に、あとから `--trials 3`、さらに `--trials 5` と、足りない分だけ追加できます。試行ごとに全問を回すので、途中で止めても前の試行は揃っています。2 回目以降が同じ出力にならないよう、HF モデルでは `--temperature`（例 0.8）が必須です（Anthropic API は省くとモデルの既定）。**HF では、n=1 の貪欲の結果とサンプリングの試行が混ざる**ので、温度を揃えたいなら別ファイル（`-o`）にしてください。要約は、問題ごとの合格率の平均（pass@1）と、1 回でも通った割合（pass@N）です。`kolang table_errors` は行ごとに数えるので、試行を重ねた結果はそのまま平均として読めます。
+- `kolang table_errors FILE.jsonl...` は、`kolang eval --model` の結果（`results/` の jsonl）を読み、失敗の種類ごとの件数を 1 ファイル 1 行の表にします（既定は標準出力。pass@1 の高い順。`--sort name` で名前順）。種類は、合格（ok）、構文エラー（parse: `ParseError`）、`NameError`（name: 標準ライブラリにない関数や未定義の名前）、timeout、そのほかの実行時エラー（runtime）、doctest の不一致（mismatch: 実行は終わったが答えが違う）です。行のラベルは `シンタックス / モデル`（同じ組が複数あれば context かファイル名を添える）。最後に、`NameError` で多い名前の上位を出します（`--names N`、0 で出さない。標準ライブラリに足す関数の候補）。`--csv PATH` で CSV、`--png PATH` で種類別の割合の積み上げ棒グラフ（matplotlib が要る。凡例は英語）、`--tex PATH` で LaTeX の表（booktabs の `tabular`。論文には `\input` で取り込む）にも書きます。例: `kolang table_errors results/5shots/*5.5.jsonl --csv e.csv --png e.png --tex e.tex`。
 
   `--model NAME`（Hugging Face のモデル。torch / transformers が要る。`claude-` で始まる名前は Anthropic API で呼ぶ。`ANTHROPIC_API_KEY` が要り、`claude-haiku-5.5` のように `.` で書いても `claude-haiku-5-5` として扱う。Claude には書き出しの固定を assistant の prefill でなくユーザーメッセージの指示で渡し、temperature は指定しない）を付けると、正解の変換の代わりに、モデルに各問の `prompt` を渡してコードを生成させ、同じ採点をします。システムメッセージに入れる言語の説明は `--context`（既定 `5shots`。examples は入れない）で、コンマ区切りで順に並べます。項目は `NAME`（`kolang/spec/NAME.md` の ```` ```pylike ```` ブロックを SYNTAX に変換したもの。`guide` / `3shots` など）、`snippet`（`snippet.SNIPPETS`。構文ごとの小さな例。`kolang show_snippet` と同じもの。SYNTAX で書けないものは省く）、`ebnf`（`kolang show_ebnf SYNTAX` の BNF）、FILE（存在するファイルの中身をそのまま）で、`none` なら空（システムメッセージなし）です。例: `--context 3shots,ebnf`。生成は貪欲（`do_sample=False`、最大 1024 トークン）で、出力の ``` で囲まれたコードを取り出します。結果は 1 問 1 行の jsonl（`task_id` `model` `syntax` `context`（`--context` の指定。なければ null）`prompt` `output`（モデルの生の出力）`input_tokens`（入力。チャットテンプレートと書き出しを含む）`output_tokens`（新しく生成した分）`code`（取り出したコード）`doctest`（`ok` `passed` `total`）`error_message`（失敗の理由。なければ null））で、`-o FILE`（既定は `results/<context>/kolangeval_<syntax>_<model>.jsonl`（`<context>` は `--context` の指定で、コンマは `_` になる。例: `3shots,ebnf` → `results/3shots_ebnf/`。フォルダは自動で作る。`-d 1` なら `_d1`、`-d 1 3` なら `_d1_3` が付く）。英数字と `.` `_` `-` 以外は `_` にする。`-o -` なら標準出力）に出し、pass@1 の要約は標準エラーに出ます。`--model` は必須で、既定はありません（忘れて API を呼ばないため。省くと `claude-haiku-5.5` などの例を添えたエラーになります）。
 - `kolang modelppl SYNTAX...` は（`all` で組み込みの全シンタックス）、指定したシンタックスの `NLL, tokens, PPL, bpc` を計算し、`modelppl.csv`（列は `model, syntax, NLL, tokens, PPL, bpc`）に書きます。既定のモデルは `Qwen/Qwen2.5-Coder-1.5B-Instruct`（`--model` で変更）。詳しくは [modelppl.md](modelppl.md)。
@@ -267,6 +270,7 @@ kolang conv -f pylike -t 'jalike:jslike(assign,block,funcapp,stdlib)'
 | `kolang/kofile.py` | `.ko` ファイル（1 行目にシンタックス指定）の読み書き |
 | `kolang/kolangeval.py` | 評価問題（隣の `kolangeval.jsonl`）の採点（`kolang check` / `kolang eval --model`）。Solver を差し替えるとモデルの生成も採点できる（`--model` は `make_hf_generator` / `build_context` / `evaluate_recorded`） |
 | `kolang/cov.py` | 構文（AST のノード）と標準ライブラリ関数の使用回数（`kolang cov`） |
+| `kolang/table_errors.py` | eval の結果（jsonl）の失敗を種類ごとに数え、表・CSV・PNG・LaTeX にする（`kolang table_errors`） |
 | `kolang/modelppl.py` | LLM の NLL / PPL でシンタックスの親和度を測る（`kolang modelppl`） |
 | `kolang/cli.py` / `examples.py` | `kolang` コマンド / `--show` の例（`show_snippet` は `snippet.show_snippets`、`show_ebnf` は `ebnf.py`） |
 

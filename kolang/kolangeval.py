@@ -153,9 +153,10 @@ def entry_header(problem: dict, syntax: Syntax) -> str:
 
 
 def make_hf_generator(model_name: str = DEFAULT_MODEL, context: str = "", device: Optional[str] = None,
-                      max_new_tokens: int = 1024) -> Generator:
+                      max_new_tokens: int = 1024, temperature: Optional[float] = None) -> Generator:
     """Hugging Face のモデルで返答（生の出力）を作る関数。context をシステムメッセージ、prompt をユーザーメッセージにする。
 
+    temperature が None か 0 なら貪欲（毎回同じ出力）、正ならサンプリング（試行 `--trials` を重ねる用）。
     返り値の先頭は、こちらで書いておいた書き出し（``` とヘッダ）。コードは `extract_code` で取り出す。"""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -174,7 +175,8 @@ def make_hf_generator(model_name: str = DEFAULT_MODEL, context: str = "", device
         prefill = f"```{syntax.name}\n" + entry_header(problem, syntax)
         text = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False) + prefill
         ids = tok(text, return_tensors="pt", add_special_tokens=False).to(device)
-        out = model.generate(**ids, max_new_tokens=max_new_tokens, do_sample=False,
+        sampling = {"do_sample": True, "temperature": temperature} if temperature else {"do_sample": False}
+        out = model.generate(**ids, max_new_tokens=max_new_tokens, **sampling,
                              pad_token_id=tok.pad_token_id or tok.eos_token_id)
         n_in = ids["input_ids"].shape[1]
         return Generation(prefill + tok.decode(out[0, n_in:], skip_special_tokens=True),
@@ -200,11 +202,12 @@ def is_claude(model_name: str) -> bool:
     return model_name.startswith("claude")
 
 
-def make_claude_generator(model_name: str, context: str = "", max_tokens: int = 16000) -> Generator:
+def make_claude_generator(model_name: str, context: str = "", max_tokens: int = 16000,
+                          temperature: Optional[float] = None) -> Generator:
     """Anthropic API（Claude）で返答を作る関数。`claude-haiku-5.5` のように . で書いても `claude-haiku-5-5` にする。
 
     新しいモデルは assistant の書き出し（prefill）を受け付けない（400）ので、書き出す内容（``` とヘッダ）は
-    ユーザーメッセージの指示として渡す。temperature は既定のまま（モデルによっては変更できない）。
+    ユーザーメッセージの指示として渡す。temperature は既定のまま（None のとき。モデルによっては変更できない）。
     """
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise ValueError("環境変数 ANTHROPIC_API_KEY が設定されていません。"
@@ -218,6 +221,8 @@ def make_claude_generator(model_name: str, context: str = "", max_tokens: int = 
         user = (problem["prompt"] + "\n\nWrite your answer as a single code block. "
                 "Begin the code block exactly like this, then continue from there:\n" + opening)
         kwargs = {"system": [{"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}]} if context else {}
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         try:
             msg = client.messages.create(model=model_id, max_tokens=max_tokens,
                                          messages=[{"role": "user", "content": user}], **kwargs)
@@ -233,10 +238,10 @@ def make_claude_generator(model_name: str, context: str = "", max_tokens: int = 
 
 
 def to_record(problem: dict, result: Result, syntax: Syntax, model: Optional[str],
-              output: str, code: str, context: Optional[str] = None) -> dict:
-    """jsonl の 1 行。context は --context の指定（モデルに渡した言語の説明。なければ null）。output は生の出力（input_tokens / output_tokens はモデルが数えたとき）、code は取り出したコード、error_message は失敗の理由（なければ null）。"""
+              output: str, code: str, context: Optional[str] = None, trial: int = 0) -> dict:
+    """jsonl の 1 行。trial は何回目の試行か（0 始まり。`--trials`。この項目のない古い行は trial 0 として読む）。context は --context の指定（モデルに渡した言語の説明。なければ null）。output は生の出力（input_tokens / output_tokens はモデルが数えたとき）、code は取り出したコード、error_message は失敗の理由（なければ null）。"""
     return {"task_id": result.task_id, "model": model, "syntax": syntax.name, "context": context,
-            "prompt": problem["prompt"], "output": str(output),
+            "trial": trial, "prompt": problem["prompt"], "output": str(output),
             "input_tokens": getattr(output, "input_tokens", None),
             "output_tokens": getattr(output, "output_tokens", None), "code": code,
             "doctest": {"ok": result.ok, "passed": result.passed, "total": result.total},
@@ -297,8 +302,9 @@ def check(problem: dict, syntax: Syntax, solver: Solver = reference_solver) -> R
 
 
 def evaluate_recorded(syntax: Syntax, problems: Iterable[dict], generate: Generator,
-                      model: Optional[str] = None, context: Optional[str] = None) -> Iterable[dict]:
-    """1 問ずつ、生成 → コードの取り出し → 採点して、jsonl の行（dict）を返す。"""
+                      model: Optional[str] = None, context: Optional[str] = None,
+                      trial: int = 0) -> Iterable[dict]:
+    """1 問ずつ、生成 → コードの取り出し → 採点して、jsonl の行（dict）を返す。trial は行に残す試行の番号。"""
     for p in problems:
         outputs = []
 
@@ -307,7 +313,7 @@ def evaluate_recorded(syntax: Syntax, problems: Iterable[dict], generate: Genera
             return extract_code(_outputs[-1])
         result = check(p, syntax, solver)
         output = outputs[0] if outputs else ""
-        yield to_record(p, result, syntax, model, output, extract_code(output) if outputs else "", context)
+        yield to_record(p, result, syntax, model, output, extract_code(output) if outputs else "", context, trial)
 
 
 def evaluate(syntax: Syntax, problems: Iterable[dict], solver: Solver = reference_solver) -> list:

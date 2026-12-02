@@ -386,6 +386,10 @@ def build_eval_parser() -> argparse.ArgumentParser:
                     help="1 問ごとに、prompt・モデルの出力・採点結果を標準エラーへ表示する（--model のとき）")
     ap.add_argument("--resume", action="store_true",
                     help="出力の jsonl がすでにあれば、評価済みの問題を飛ばして続きから評価し、追記する（--model のとき。pass@1 は既存の行も含めて数える）")
+    ap.add_argument("--trials", metavar="N", type=int, default=1,
+                    help="（既定: 1）1 問あたりの試行回数。出力の jsonl があれば追記し、(問題, 試行) が評価済みなら飛ばす（--resume を含む）。n=1 の結果に後から --trials 3 で 2 回分を足せる。各行の trial（0 始まり）で区別する。2 以上のときは --temperature が要る（貪欲だと同じ出力になる）")
+    ap.add_argument("--temperature", metavar="T", type=float,
+                    help="サンプリングの温度。省くとモデルの既定（Anthropic API）か貪欲（HF）")
     return ap
 
 
@@ -475,19 +479,34 @@ def print_verbose(rec: dict) -> None:
 
 
 def read_done(path: str) -> dict:
-    """`--resume`: 既存の jsonl を task_id → 行 で返す（なければ空。壊れた行、特に末尾の書きかけは無視する）。"""
+    """`--resume` / `--trials`: 既存の jsonl を (task_id, trial) → 行 で返す（なければ空。壊れた行、特に末尾の書きかけは無視する。trial のない古い行は 0）。"""
     done = {}
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 try:
                     rec = json.loads(line)
-                    done[rec["task_id"]] = rec
+                    done[(rec["task_id"], rec.get("trial") or 0)] = rec
                 except (ValueError, KeyError, TypeError):
                     continue
     except FileNotFoundError:
         pass
     return done
+
+
+def pass_summary(rows: list) -> str:
+    """要約の 1 行。試行が 1 回なら `pass@1 = n/N`。複数なら、問題ごとの合格率の平均（pass@1）と、1 回でも通った割合。"""
+    by_task: dict = {}
+    for r in rows:
+        by_task.setdefault(r["task_id"], []).append(bool(r["doctest"]["ok"]))
+    trials = max((len(v) for v in by_task.values()), default=1)
+    if trials <= 1:
+        n_pass = sum(v[0] for v in by_task.values())
+        return f"pass@1 = {n_pass}/{len(by_task)} = {n_pass / max(len(by_task), 1):.1%}"
+    mean = sum(sum(v) / len(v) for v in by_task.values()) / len(by_task)
+    anyp = sum(any(v) for v in by_task.values())
+    return (f"pass@1 = {mean:.1%}（{len(by_task)} 問 × 最大 {trials} 試行の平均）、"
+            f"pass@{trials} = {anyp}/{len(by_task)} = {anyp / len(by_task):.1%}（1 回でも通った）")
 
 
 def eval_model_command(args: argparse.Namespace, syn: Syntax, problems: list) -> int:
@@ -497,20 +516,24 @@ def eval_model_command(args: argparse.Namespace, syn: Syntax, problems: list) ->
         context = build_context(syn, args.context)
     except OSError as e:
         raise CliError(f"--context を読めません: {e}")
-    generate = (make_claude_generator if is_claude(args.model) else make_hf_generator)(args.model, context)
+    trials = max(getattr(args, "trials", 1) or 1, 1)
+    temperature = getattr(args, "temperature", None)
+    if trials > 1 and not temperature and not is_claude(args.model):
+        raise CliError("--trials 2 以上の HF モデルには --temperature（例 0.8）が要ります（貪欲だと毎回同じ出力になる）")
+    extra = {"temperature": temperature} if temperature is not None else {}      # 指定のときだけ渡す
+    generate = (make_claude_generator if is_claude(args.model) else make_hf_generator)(args.model, context, **extra)
     path = args.output or default_output_name(syn, args.model, args.difficulty, args.context)
     if path != "-":
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    n_pass = scored = 0
-    mode = "w"
-    if getattr(args, "resume", False):
+    mode, done = "w", {}
+    if getattr(args, "resume", False) or trials > 1:
         if path == "-":
-            raise CliError("--resume は -o - と一緒に使えません")
+            raise CliError("--resume と --trials は -o - と一緒に使えません")
         done = read_done(path)
-        n_pass, scored = sum(r["doctest"]["ok"] for r in done.values()), len(done)
-        problems = [p for p in problems if p["task_id"] not in done]
         mode = "a"
-        print(f"続きから: 評価済み {scored} 問（合格 {n_pass}）、残り {len(problems)} 問", file=sys.stderr)
+        n_todo = sum((p["task_id"], t) not in done for p in problems for t in range(trials))
+        print(f"続きから: 評価済み {len(done)} 件、残り {n_todo} 件", file=sys.stderr)
+    rows = [r for r in done.values() if r["task_id"] in {p["task_id"] for p in problems}]
     out = sys.stdout if path == "-" else open(path, mode, encoding="utf-8")
     if mode == "a" and out.tell() > 0:
         with open(path, "rb") as f:                      # 書きかけの末尾の行があれば、改行で閉じてから追記する
@@ -518,20 +541,21 @@ def eval_model_command(args: argparse.Namespace, syn: Syntax, problems: list) ->
             if f.read(1) != b"\n":
                 out.write("\n")
     try:
-        for rec in evaluate_recorded(syn, problems, generate, args.model, args.context):
-            out.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            out.flush()
-            scored += 1
-            n_pass += rec["doctest"]["ok"]
-            if getattr(args, "verbose", False):
-                print_verbose(rec)
+        for trial in range(trials):                      # 試行ごとに全問を回す（途中で止めても、前の試行は揃っている）
+            todo = [p for p in problems if (p["task_id"], trial) not in done]
+            for rec in evaluate_recorded(syn, todo, generate, args.model, args.context, trial):
+                out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                out.flush()
+                rows.append(rec)
+                if getattr(args, "verbose", False):
+                    print_verbose(rec)
     finally:
         if out is not sys.stdout:
             out.close()
     if out is not sys.stdout:
         print(f"出力: {path}", file=sys.stderr)
-    print(f"pass@1 = {n_pass}/{scored} = {n_pass / max(scored, 1):.1%}  ({syn.name}, {args.model})", file=sys.stderr)
-    return 0 if n_pass == scored else 1
+    print(f"{pass_summary(rows)}  ({syn.name}, {args.model})", file=sys.stderr)
+    return 0 if all(r["doctest"]["ok"] for r in rows) else 1
 
 
 def build_show_snippet_parser() -> argparse.ArgumentParser:
@@ -569,6 +593,28 @@ def show_ebnf_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def build_table_errors_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="kolang table_errors",
+        description="`kolang eval --model` の結果（jsonl）を、失敗の種類（構文・NameError・タイムアウト・"
+                    "実行時エラー・doctest 不一致）ごとに数える。標準出力に表を出し、CSV・PNG・LaTeX 表にも書ける。",
+    )
+    ap.add_argument("files", nargs="+", metavar="FILE.jsonl", help="結果ファイル（results/ の下）")
+    ap.add_argument("--csv", metavar="PATH", help="CSV に書く")
+    ap.add_argument("--png", metavar="PATH", help="積み上げ棒グラフ（matplotlib が要る）")
+    ap.add_argument("--tex", metavar="PATH", help="LaTeX の表（booktabs）")
+    ap.add_argument("--sort", choices=["pass", "name"], default="pass", help="並び順（既定: pass@1 の高い順）")
+    ap.add_argument("--names", type=int, default=10, metavar="N",
+                    help="NameError の名前を上位 N 個出す（既定 10。0 で出さない）")
+    return ap
+
+
+def table_errors_command(args: argparse.Namespace) -> int:
+    from .table_errors import run as table_errors
+    sys.stdout.write(table_errors(args.files, args.csv, args.png, args.tex, args.sort, args.names))
+    return 0
+
+
 def main(argv: Optional[list] = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
@@ -578,6 +624,8 @@ def main(argv: Optional[list] = None) -> int:
             return pass_command(build_pass_parser().parse_args(argv[1:]))
         if argv and argv[0] == "cov":
             return cov_command(build_cov_parser().parse_args(argv[1:]))
+        if argv and argv[0] == "table_errors":
+            return table_errors_command(build_table_errors_parser().parse_args(argv[1:]))
         if argv and argv[0] == "problems":
             return problems_command(build_problems_parser().parse_args(argv[1:]))
         if argv and argv[0] == "check":
