@@ -14,6 +14,7 @@ kolang には演算子も print もない。足し算や出力は、ここの関
 from __future__ import annotations
 
 import builtins
+import hashlib
 import operator
 import sys
 from typing import Callable
@@ -38,6 +39,8 @@ def make_stdlib(stdout=None) -> dict[str, Callable]:
     # （add は文字列・リストの連結にも使える、div は真の除算 /、mod は %、pow は **）
     table.update(add=operator.add, sub=operator.sub, mul=operator.mul, div=operator.truediv,
                  mod=operator.mod, pow=operator.pow)
+    # md5(text): 文字列の MD5 を 16 進数 32 文字の文字列で返す（UTF-8 で符号化）
+    table["md5"] = lambda text: hashlib.md5(text.encode("utf-8")).hexdigest()
     return table
 
 
