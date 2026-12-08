@@ -21,3 +21,6 @@ kolangeval_*.jsonl
 
 # API キーなどの秘密情報
 .env
+
+# 一時的な計測用フォルダ（公開しない）
+fineweb2_count/
